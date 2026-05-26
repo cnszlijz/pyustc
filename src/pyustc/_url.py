@@ -4,6 +4,7 @@ root_url = {
     "id": "https://id.ustc.edu.cn",
     "eams": "https://jw.ustc.edu.cn",
     "young": "https://young.ustc.edu.cn",
+    "blackboard": "https://www.bb.ustc.edu.cn",
 }
 
 
