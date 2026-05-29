@@ -8,3 +8,21 @@ wheels/
 
 # Virtual environments
 .venv
+
+# IDE files
+.vscode/
+.idea/
+
+# Coding Agents
+AGENTS.md
+dev_docs/
+
+
+# IDE files
+.vscode/
+.idea/
+
+# Coding Agents
+AGENTS.md
+dev_docs/
+
