@@ -8,6 +8,8 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
+    "cbor2>=6.3.0",
+    "cryptography>=51.0.1",
     "httpx>=0.28.1,<0.29",
     "pycryptodome>=3.23.0,<4",
     "ua-generator>=2.1.4,<3",
@@ -28,6 +30,7 @@ build-backend = "uv_build"
 dev = [
     "pyright>=1.1.411",
     "pytest>=9.1.1",
+    "pytest-asyncio>=1.5.0",
     "ruff>=0.16.5",
 ]
 
@@ -71,3 +74,6 @@ ignore = ["E501"]
 
 [tool.ruff.format]
 docstring-code-format = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

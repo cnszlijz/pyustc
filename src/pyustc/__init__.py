@@ -1,5 +1,5 @@
-from .cas import CASClient
+from .cas import CASClient, Passkey
 from .eams import EAMSClient, Exam
 from .young import YouthService
 
-__all__ = ["CASClient", "EAMSClient", "Exam", "YouthService"]
+__all__ = ["CASClient", "EAMSClient", "Exam", "Passkey", "YouthService"]

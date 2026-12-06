@@ -5,6 +5,7 @@ import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import TracebackType
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlparse
 
 from Crypto.Cipher import AES
@@ -14,6 +15,9 @@ from httpx import AsyncClient
 from pyustc._url import root_url
 
 from .info import UserInfo
+
+if TYPE_CHECKING:
+    from .webauthn import Passkey
 
 AsyncTokenSetter = Callable[[AsyncClient], Awaitable[bool]]
 
@@ -135,6 +139,33 @@ class CASClient:
         :type password: str | None
         """
         return cls(lambda client: cls._set_token_by_pwd(client, username, password))
+
+    @classmethod
+    def login_by_passkey(cls, passkey: "Passkey | str | Path"):
+        """Login with a registered software WebAuthn passkey.
+
+        :param passkey: A :class:`Passkey` instance, or a path to a JSON file
+            previously produced by :meth:`register_passkey` / :meth:`Passkey.save`.
+        """
+        from . import webauthn
+
+        if isinstance(passkey, (str, Path)):
+            passkey = webauthn.Passkey.load(passkey)
+        return cls(lambda client: webauthn.authenticate(client, passkey))
+
+    @staticmethod
+    async def register_passkey(
+        client: "CASClient", username: str, nickname: str = "pyustc"
+    ) -> "Passkey":
+        """Register a new software passkey on an already-logged-in client.
+
+        The client must have been opened via ``async with`` and be holding a
+        valid CAS session. Returns the :class:`Passkey`; call ``.save(path)``
+        on it to persist.
+        """
+        from . import webauthn
+
+        return await webauthn.register(client._client, username, nickname)
 
     @classmethod
     def load_token(cls, path: str | Path, fallback_to_pwd: bool = True):
