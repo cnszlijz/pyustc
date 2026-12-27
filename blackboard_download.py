@@ -24,6 +24,7 @@ from pyustc.cas import CASClient
 
 _T = TypeVar("_T")
 DEFAULT_CONCURRENCY = 4
+DETAIL_ATTEMPTS = 5
 
 
 class _ExportContext(NamedTuple):
@@ -42,7 +43,8 @@ ATTEMPTS_PATH = "/webapps/gradebook/do/instructor/getJSONAttemptData"
 GRADING_PATH = "/webapps/gradebook/do/instructor/performGrading"
 DETAIL_PATH = "/webapps/assignment/gradeAssignmentRedirector"
 DOWNLOAD_PATH = "/webapps/assignment/download"
-STUDENT_NUMBER = re.compile(r"(?:PB|PD|SA)\d{8}\Z", re.IGNORECASE)
+ASSIGNMENT_SOURCE = "resource/x-bb-assignment"
+STUDENT_NUMBER = re.compile(r"[A-Za-z]{2}\d{8}\Z")
 BB_ID = re.compile(r"_\d+_1\Z")
 DATE_TEXT = re.compile(r"\d{2,4}-\d{1,2}-\d{1,2}\s+.+\Z")
 ATTEMPT_NUMBER = re.compile(r"尝试\s*(\d+)?(?:\s*\([^()]+\))?\Z")
@@ -181,9 +183,14 @@ async def _collect_work(
     if not isinstance(gradebook, dict) or not isinstance(gradebook.get("rows"), list) or not isinstance(gradebook.get("colDefs"), list):
         raise RuntimeError("Unexpected gradebook roster format")
     students = {str(row[0]["uid"]): _student(row) for row in gradebook["rows"]}
-    assignments = [column for column in gradebook["colDefs"] if column.get("type") == "N"]
-    if not assignments:
+    columns = [column for column in gradebook["colDefs"] if column.get("type") == "N"]
+    if not columns:
         raise RuntimeError("No Blackboard assignment columns found")
+    assignments = [column for column in columns if column.get("src") == ASSIGNMENT_SOURCE]
+    if assignment_id is not None and assignment_id not in {str(column["id"]) for column in assignments}:
+        raise ValueError("Only Blackboard assignment columns have downloadable submissions")
+    if not assignments:
+        raise RuntimeError("No downloadable Blackboard assignment columns found")
     assignments = _choose_assignments(assignments, assignment_id, all_assignments)
     if any(column.get("an") != "n" for column in assignments):
         raise RuntimeError("Anonymous grading assignments are not supported")
@@ -242,13 +249,35 @@ async def _attempt_rows(
         "status": "ALL", "source": "cp_gradebook", "mode": "invokeFromGradeCenter",
         "anonymousMode": "false",
     }
-    # Blackboard stores the currently viewed attempt in this login session.
-    async with context.grading_lock, context.requests:
-        detail = await context.bb._follow_redirects(f"{BASE_URL}{GRADING_PATH}?{urlencode(params)}")
-    query = parse_qs(urlparse(str(detail.url)).query)
-    if (not _same_site(str(detail.url)) or detail.url.path != DETAIL_PATH
-            or detail.is_error or query.get("attempt_id") != [attempt_id]):
-        raise RuntimeError("Grading page does not match the requested attempt")
+    # Blackboard stores the currently viewed attempt in this login session and
+    # occasionally redirects to another attempt even without concurrent requests.
+    grading_url = f"{BASE_URL}{GRADING_PATH}?{urlencode(params)}"
+    for retry in range(DETAIL_ATTEMPTS):
+        async with context.grading_lock, context.requests:
+            detail = await context.bb._follow_redirects(grading_url)
+        query = parse_qs(urlparse(str(detail.url)).query)
+        if (_same_site(str(detail.url)) and detail.url.path == DETAIL_PATH
+                and not detail.is_error and query.get("attempt_id") == [attempt_id]):
+            root = parse_html(detail.text)
+            if root.find(id="currentAttempt_content") is None:
+                no_attempt = root.find(id="noAttempt")
+                if no_attempt is None:
+                    raise RuntimeError(f"Grading detail content not found for assignment {column['id']}, attempt {attempt['aid']}")
+                return [{
+                    "assignment_id": str(column["id"]), "assignment": unescape(column["name"]),
+                    **student, "attempt_id": attempt_id, "submitted_at": "",
+                    "attempt_number": "0", "is_last_attempt": str(is_last_attempt).lower(),
+                    "file_id": "", "file_name": "", "saved_path": "", "file_bytes": "",
+                }]
+            break
+        if retry + 1 < DETAIL_ATTEMPTS:
+            print(f"Retrying mismatched grading page for assignment {column['id']}, attempt {attempt['aid']} ({retry + 1}/{DETAIL_ATTEMPTS})", flush=True)
+    else:
+        actual = query.get("attempt_id", ["missing"])[0]
+        raise RuntimeError(
+            f"Grading page does not match assignment {column['id']}, attempt {attempt['aid']}: "
+            f"got {actual} after {DETAIL_ATTEMPTS} tries"
+        )
     root = parse_html(detail.text)
     label = root.find(id="currentAttempt_label")
     attempt_number, submitted_at = _attempt_metadata(label.text() if label is not None else "", total_attempts)

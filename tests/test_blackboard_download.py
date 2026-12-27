@@ -47,7 +47,7 @@ def test_collect_work_accepts_cached_gradebook_envelope(monkeypatch, tmp_path, c
             return {
                 "cachedBook": {
                     "rows": [[{"uid": "100"}, {"v": "示例同学"}, {"v": "PB00000002"}]],
-                    "colDefs": [{"id": "12", "name": "Homework", "type": "N", "an": "n"}],
+                    "colDefs": [{"id": "12", "name": "Homework", "type": "N", "an": "n", "src": "resource/x-bb-assignment"}],
                 },
                 "currentUserData": {},
             }
@@ -63,6 +63,35 @@ def test_collect_work_accepts_cached_gradebook_envelope(monkeypatch, tmp_path, c
     assert work[0][0]["id"] == "12"
     assert work[0][2]["student_id"] == "PB00000002"
     assert "示例同学" not in capsys.readouterr().out
+
+
+def test_collect_work_only_selects_assignment_columns(monkeypatch, tmp_path):
+    requested = []
+
+    async def respond(bb, path, params):
+        if path == script["GRADEBOOK_PATH"]:
+            return {
+                "cachedBook": {
+                    "rows": [[{"uid": "100"}, {"v": "示例同学"}, {"v": "PB00000002"}]],
+                    "colDefs": [
+                        {"id": "12", "name": "Homework", "type": "N", "an": "n", "src": "resource/x-bb-assignment"},
+                        {"id": "13", "name": "Manual grade", "type": "N", "an": "n", "manual": True},
+                        {"id": "14", "name": "Quiz", "type": "N", "an": "n", "src": "resource/x-bb-assessment"},
+                    ],
+                }
+            }
+        requested.append(params["itemId"])
+        return [{"aid": "1", "uid": "100"}]
+
+    collect = script["_collect_work"]
+    monkeypatch.setitem(collect.__globals__, "_json", respond)
+    context = _ExportContext(object(), tmp_path, asyncio.Semaphore(1), asyncio.Lock(), 1)
+    count, work = asyncio.run(collect(context, None, True))
+    assert (count, requested, len(work)) == (1, ["12"], 1)
+    with pytest.raises(ValueError, match="Only Blackboard assignment columns"):
+        asyncio.run(collect(context, "13", False))
+    with pytest.raises(ValueError, match="Only Blackboard assignment columns"):
+        asyncio.run(collect(context, "14", False))
 
 
 def test_roster_username_is_not_inferred_from_uploaded_filename():
@@ -118,6 +147,89 @@ def test_pd_student_username_is_retained_as_id():
     row = [{"v": "&#8203;", "uid": "100"}, {"v": "示例同学"}, {"v": "pd12345678"}]
 
     assert _student(row)["student_id"] == "pd12345678"
+
+
+def test_other_standard_student_number_prefix_is_retained():
+    row = [{"v": "&#8203;", "uid": "100"}, {"v": "示例同学"}, {"v": "BA12345678"}]
+
+    assert _student(row)["student_id"] == "BA12345678"
+    assert _student(row)["student_id_source"] == "blackboard_username"
+
+
+def test_mismatched_grading_page_retries_without_downloading_files(tmp_path):
+    requested = []
+
+    class Blackboard:
+        async def _follow_redirects(self, url):
+            requested.append(httpx.URL(url).params["attemptId"])
+            attempt_id = "11" if len(requested) < 3 else "12"
+            html = '<div id="currentAttempt_content"><span id="currentAttempt_label">尝试1 26-10-12 下午12:17</span></div>'
+            return httpx.Response(200, text=html, request=httpx.Request("GET", f"{BASE_URL}?attempt_id=_{attempt_id}_1"))
+
+    async def exercise():
+        context = _ExportContext(Blackboard(), tmp_path, asyncio.Semaphore(1), asyncio.Lock(), 1)
+        item = ({"id": "108611", "name": "Homework"}, {"aid": "12", "uid": "100"}, {})
+        rows = await _attempt_rows(context, item, True, 1)
+        assert requested == ["12"] * 3
+        assert rows[0]["attempt_id"] == "_12_1"
+
+    asyncio.run(exercise())
+
+
+def test_hidden_no_attempt_hint_does_not_hide_real_submission(tmp_path):
+    class Blackboard:
+        def __init__(self, client):
+            self._client = client
+
+        async def _follow_redirects(self, url):
+            html = ('<span id="noAttempt" style="display:none">No attempt</span>'
+                    '<div id="currentAttempt_content"><span id="currentAttempt_label">尝试 26-10-12 下午12:17</span>'
+                    '<ul id="currentAttempt_submissionList"><li><a class="dwnldBtn" '
+                    'href="/webapps/assignment/download?attempt_id=_12_1&amp;file_id=_21_1&amp;fileName=report.pdf">Download</a>'
+                    '</li></ul></div>')
+            return httpx.Response(200, text=html, request=httpx.Request("GET", f"{BASE_URL}?attempt_id=_12_1"))
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=b"report"))) as client:
+            context = _ExportContext(Blackboard(client), tmp_path, asyncio.Semaphore(1), asyncio.Lock(), 1)
+            item = ({"id": "108611", "name": "Homework"}, {"aid": "12", "uid": "100"}, {})
+            rows = await _attempt_rows(context, item, True, 1)
+        assert rows[0]["attempt_number"] == 1
+        assert rows[0]["submitted_at"] == "26-10-12 下午12:17"
+        assert rows[0]["file_name"] == "report.pdf"
+        assert (tmp_path / rows[0]["saved_path"]).read_bytes() == b"report"
+
+    asyncio.run(exercise())
+
+
+def test_no_attempt_is_exported_as_an_empty_submission(tmp_path):
+    class Blackboard:
+        async def _follow_redirects(self, url):
+            return httpx.Response(200, text='<div id="noAttempt">No attempt</div>', request=httpx.Request("GET", f"{BASE_URL}?attempt_id=_12_1"))
+
+    async def exercise():
+        context = _ExportContext(Blackboard(), tmp_path, asyncio.Semaphore(1), asyncio.Lock(), 1)
+        item = ({"id": "108611", "name": "Homework"}, {"aid": "12", "uid": "100"}, {})
+        rows = await _attempt_rows(context, item, True, 1)
+        assert len(rows) == 1
+        assert rows[0]["attempt_number"] == "0"
+        assert rows[0]["submitted_at"] == rows[0]["file_id"] == ""
+
+    asyncio.run(exercise())
+
+
+def test_mismatched_grading_page_stops_after_bounded_retries(tmp_path):
+    class Blackboard:
+        async def _follow_redirects(self, url):
+            return httpx.Response(200, request=httpx.Request("GET", f"{BASE_URL}?attempt_id=_11_1"))
+
+    async def exercise():
+        context = _ExportContext(Blackboard(), tmp_path, asyncio.Semaphore(1), asyncio.Lock(), 1)
+        item = ({"id": "108611", "name": "Homework"}, {"aid": "12", "uid": "100"}, {})
+        with pytest.raises(RuntimeError, match=r"assignment 108611, attempt 12.*5 tries"):
+            await _attempt_rows(context, item, True, 1)
+
+    asyncio.run(exercise())
 
 
 def test_interrupted_attempt_reuses_complete_file_and_retries_only_missing_file(tmp_path):
