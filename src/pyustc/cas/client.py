@@ -3,6 +3,7 @@ import json
 import os
 import re
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from types import TracebackType
 from urllib.parse import parse_qs, urlparse
 
@@ -16,6 +17,34 @@ from .info import UserInfo
 
 AsyncTokenSetter = Callable[[AsyncClient], Awaitable[bool]]
 
+_PORTAL_SERVICE = "https://id.ustc.edu.cn/gate/home"
+_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "zh-CN,zh;q=0.9",
+}
+_PORTAL_HEADERS = {
+    **_BROWSER_HEADERS,
+    "Accept": "application/json, text/plain, */*",
+    "Referer": _PORTAL_SERVICE,
+}
+
+
+async def _open_portal_session(client: AsyncClient) -> None:
+    """Complete the portal SSO handshake.
+
+    The portal (`/gate/*`) rejects a bare CAS cookie with `401` until the
+    browser-facing service login has been followed once, so that ticket route
+    is opened here on behalf of the page that would normally do it.
+    """
+    res = await client.get("/cas/login", params={"service": _PORTAL_SERVICE})
+    location = res.headers.get("Location")
+    if not res.is_redirect or not location:
+        return
+    await client.get(location, headers=_PORTAL_HEADERS, follow_redirects=True)
+
 
 class CASClient:
     """The Central Authentication Service (CAS) client for USTC."""
@@ -24,7 +53,9 @@ class CASClient:
         self, token_setter: AsyncTokenSetter | None = None, base_url: str | None = None
     ):
         self._token_setter = token_setter
-        self._client = AsyncClient(base_url=base_url or root_url["id"])
+        self._client = AsyncClient(
+            base_url=base_url or root_url["id"], headers=_BROWSER_HEADERS
+        )
 
     async def __aenter__(self):
         await self._client.__aenter__()
@@ -38,6 +69,8 @@ class CASClient:
             res = await self._client.get("/cas/login")
             if not res.is_redirect:
                 raise RuntimeError("Failed to login with the token")
+
+        await _open_portal_session(self._client)
 
         return self
 
@@ -68,7 +101,7 @@ class CASClient:
 
         crypto = crypto.group(1)
         flow_key = flow_key.group(1)
-        cipher = AES.new(base64.b64decode(crypto), AES.MODE_ECB)
+        cipher = AES.new(base64.b64decode(crypto), AES.MODE_ECB)  # pyright: ignore[reportUnknownMemberType]
 
         def aes_encrypt(data: str):
             return base64.b64encode(
@@ -104,15 +137,15 @@ class CASClient:
         return cls(lambda client: cls._set_token_by_pwd(client, username, password))
 
     @classmethod
-    def load_token(cls, path: str, fallback_to_pwd: bool = True):
+    def load_token(cls, path: str | Path, fallback_to_pwd: bool = True):
         """Load the token from the file and create a CASClient instance.
 
         :param path: The path to the token file.
-        :type path: str
+        :type path: str | Path
         :param fallback_to_pwd: Whether to fallback to username/password login if the token is invalid.
         :type fallback_to_pwd: bool
         """
-        with open(path) as rf:
+        with Path(path).open("r", encoding="utf-8") as rf:
             token = json.load(rf)
 
         async def login_by_token(client: AsyncClient):
@@ -130,11 +163,11 @@ class CASClient:
 
         return cls(login_by_token)
 
-    def save_token(self, path: str):
+    def save_token(self, path: str | Path):
         """Save the token to the file."""
         for cookie in self._client.cookies.jar:
             if cookie.name == "SOURCEID_TGC":
-                with open(path, "w") as wf:
+                with Path(path).open("w", encoding="utf-8") as wf:
                     json.dump({"domain": cookie.domain, "tgc": cookie.value}, wf)
                 return
         raise RuntimeError("Failed to get token")
@@ -146,15 +179,21 @@ class CASClient:
     async def get_info(self):
         """Get the user's information. If the user is not logged in, an error will be raised."""
         user: dict[str, str] = (
-            await self._client.get("/gate/getUser", follow_redirects=True)
+            await self._client.get(
+                "/gate/getUser", headers=_PORTAL_HEADERS, follow_redirects=True
+            )
         ).json()
         if object_id := user.get("objectId"):
             person_id = (
-                await self._client.get(f"/gate/linkid/api/user/getPersonId/{object_id}")
+                await self._client.get(
+                    f"/gate/linkid/api/user/getPersonId/{object_id}",
+                    headers=_PORTAL_HEADERS,
+                )
             ).json()["data"]
             info = (
                 await self._client.post(
-                    f"/gate/linkid/api/aggregate/user/userInfo/{person_id}"
+                    f"/gate/linkid/api/aggregate/user/userInfo/{person_id}",
+                    headers=_PORTAL_HEADERS,
                 )
             ).json()["data"]
 
@@ -162,6 +201,7 @@ class CASClient:
                 return (
                     await self._client.post(
                         "/gate/linkid/api/aggregate/user/getNoMaskData",
+                        headers=_PORTAL_HEADERS,
                         json={"indentityId": object_id, "standardKey": key},
                     )
                 ).json()["data"]

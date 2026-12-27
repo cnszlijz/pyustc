@@ -4,18 +4,19 @@ from enum import StrEnum
 from itertools import cycle
 from typing import NamedTuple
 
-from fake_useragent import UserAgent
 from httpx import AsyncClient
+from ua_generator import generate  # pyright: ignore[reportUnknownVariableType]
 
 from pyustc._url import generate_url, root_url
 from pyustc.cas import CASClient
 
 from ._course import CourseTable
+from ._exam import Exam, parse_exams
 from ._grade import GradeManager
 from .adjust import CourseAdjustmentSystem
 from .select import CourseSelectionSystem
 
-_ua = UserAgent(platforms="desktop")
+_ua = generate(device="desktop")
 
 
 class Season(StrEnum):
@@ -67,7 +68,10 @@ class EAMSClient:
 
     @classmethod
     async def create(
-        cls, cas_client: CASClient, client_count: int = 1, user_agent: str | None = None
+        cls,
+        cas_client: CASClient,
+        client_count: int = 1,
+        headers: dict[str, str] | None = None,
     ):
         """Create an EAMSClient instance by logging in through the provided CASClient.
 
@@ -75,14 +79,14 @@ class EAMSClient:
         :type cas_client: CASClient
         :param client_count: Number of client instances to create in the pool.
         :type client_count: int
-        :param user_agent: User-Agent string to use for the clients. If None, a random one will be used.
-        :type user_agent: str | None
+        :param headers: Headers to use for the clients. If None, a random User-Agent will be used.
+        :type headers: dict[str, str] | None
         """
         clients = [
             AsyncClient(
                 base_url=root_url["eams"],
                 follow_redirects=True,
-                headers={"User-Agent": user_agent or _ua.random},
+                headers=headers or _ua.headers.get(),
             )
             for _ in range(client_count)
         ]
@@ -154,6 +158,14 @@ class EAMSClient:
         params = {"weekIndex": week or ""}
         res = await self._client.get(url, params=params)
         return CourseTable(res.json()["studentTableVm"], week)
+
+    async def get_exams(self) -> list[Exam]:
+        """Get the exam arrangements of the current semester."""
+        student_id, _ = self._get_student_id_and_semesters()
+        res = await self._client.get(f"/for-std/exam-arrange/info/{student_id}")
+        if not res.is_success:
+            raise RuntimeError("Failed to get exams")
+        return parse_exams(res.text)
 
     def get_grade_manager(self):
         """Get the grade manager."""

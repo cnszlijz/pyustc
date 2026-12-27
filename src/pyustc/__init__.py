@@ -1,11 +1,6 @@
-# Copyright (c) 2026 XeF2
-
 from .blackboard import BlackboardClient
 from .cas import CASClient
-from .eams import EAMSClient
+from .eams import EAMSClient, Exam
 from .young import YouthService
 
-__all__ = ["BlackboardClient", "CASClient", "EAMSClient", "YouthService"]
-
-__author__ = "XeF2"
-__version__ = "1.1.1"
+__all__ = ["BlackboardClient", "CASClient", "EAMSClient", "Exam", "YouthService"]

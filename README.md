@@ -5,28 +5,27 @@
 ![last commit](https://img.shields.io/github/last-commit/USTC-XeF2/pyustc)
 [![commits since last release](https://img.shields.io/github/commits-since/USTC-XeF2/pyustc/latest.svg)](https://github.com/USTC-XeF2/pyustc/releases)
 
-A Python package that allows for quick use of USTC network services.
+中国科学技术大学网络服务 Python 库。
 
-## Features
+## 功能特性
 
-- **Central Authentication Service**: Simplifies login and session management.
-- **Educational Administration Management System**: Access course table, grades, and course planning tools.
-- **Young Platform**: Manage Second Classes.
+- **统一身份认证服务**：简化登录与会话管理。
+- **教务系统**：课表、成绩、考试安排及选课工具。
+- **第二课堂平台**：管理第二课堂活动。
+- **体育场馆​​预订**：浏览场馆、查询空闲状态及管理个人订单。
 
-## Installation and Usage
-
-Install PyUSTC via pip:
+## 安装与使用
 
 ```bash
 pip install pyustc
 ```
 
-For examples and detailed documentation, see [Examples](https://github.com/USTC-XeF2/pyustc/tree/main/examples).
+有关示例和详细文档，请参阅 [示例](https://github.com/USTC-XeF2/pyustc/tree/main/examples)。 
 
-## Contributing
+## 贡献
 
-We welcome contributions of all types! Submit issues, code, or suggestions via [GitHub](https://github.com/USTC-XeF2/pyustc).
+请通过 [GitHub](https://github.com/USTC-XeF2/pyustc) 提交 Issue、代码或建议。
 
-## License
+## 许可证
 
 [MIT](https://github.com/USTC-XeF2/pyustc/blob/main/LICENSE)
