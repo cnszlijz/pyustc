@@ -155,7 +155,7 @@ def _print_course(course: BlackboardCourse, index: int, args: argparse.Namespace
 
 async def _run(args: argparse.Namespace):
     print("stage: cas_login")
-    async with CASClient.login_by_pwd() as cas:
+    async with CASClient.load_token("token.json") as cas:
         print("stage: blackboard_login")
         async with await BlackboardClient.create(cas) as blackboard:
             print("stage: get_courses")

@@ -41,6 +41,30 @@ def test_attachment_list_keeps_every_file_for_one_attempt():
         _attachments(html, BASE_URL, "_12_1")
 
 
+def test_collect_work_accepts_cached_gradebook_envelope(monkeypatch, tmp_path, capsys):
+    async def respond(bb, path, params):
+        if path == script["GRADEBOOK_PATH"]:
+            return {
+                "cachedBook": {
+                    "rows": [[{"uid": "100"}, {"v": "示例同学"}, {"v": "PB00000002"}]],
+                    "colDefs": [{"id": "12", "name": "Homework", "type": "N", "an": "n"}],
+                },
+                "currentUserData": {},
+            }
+        assert path == script["ATTEMPTS_PATH"]
+        return [{"aid": "1", "uid": "100"}]
+
+    monkeypatch.setitem(script["_collect_work"].__globals__, "_json", respond)
+    context = _ExportContext(object(), tmp_path, asyncio.Semaphore(1), asyncio.Lock(), 1)
+
+    count, work = asyncio.run(script["_collect_work"](context, None, True))
+
+    assert count == 1
+    assert work[0][0]["id"] == "12"
+    assert work[0][2]["student_id"] == "PB00000002"
+    assert "示例同学" not in capsys.readouterr().out
+
+
 def test_roster_username_is_not_inferred_from_uploaded_filename():
     row = [
         {"v": "&#8203;", "uid": "100"},

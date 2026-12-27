@@ -34,7 +34,7 @@ class _ExportContext(NamedTuple):
     concurrency: int
 
 
-COURSE_ID = "_37365_1"
+COURSE_ID = "_37367_1"
 COURSE_TITLE = "计算系统概论"
 BASE_URL = "https://www.bb.ustc.edu.cn"
 GRADEBOOK_PATH = "/webapps/gradebook/do/instructor/getJSONData"
@@ -176,6 +176,8 @@ async def _collect_work(
     all_assignments: bool,
 ) -> tuple[int, list[tuple[dict, dict, dict[str, str]]]]:
     gradebook = await _json(context.bb, GRADEBOOK_PATH, {"course_id": COURSE_ID})
+    if isinstance(gradebook, dict) and isinstance(gradebook.get("cachedBook"), dict):
+        gradebook = gradebook["cachedBook"]
     if not isinstance(gradebook, dict) or not isinstance(gradebook.get("rows"), list) or not isinstance(gradebook.get("colDefs"), list):
         raise RuntimeError("Unexpected gradebook roster format")
     students = {str(row[0]["uid"]): _student(row) for row in gradebook["rows"]}
@@ -310,7 +312,7 @@ async def _export_attempts(
 
 async def _run(limit: int | None, directory: Path, assignment_id: str | None, all_assignments: bool, concurrency: int = DEFAULT_CONCURRENCY) -> None:
     requests = asyncio.Semaphore(concurrency)
-    async with CASClient.login_by_pwd() as cas:  # noqa: SIM117 - Separate login stages.
+    async with CASClient.load_token("token.json") as cas:  # noqa: SIM117 - Separate login stages.
         async with AsyncExitStack() as clients:
             bb = await clients.enter_async_context(await BlackboardClient.create(cas))
             context = _ExportContext(bb, directory, requests, asyncio.Lock(), concurrency)
@@ -355,7 +357,7 @@ def main() -> None:
     try:
         asyncio.run(_run(args.limit, args.output, args.assignment_id, args.all, args.concurrency))
     except (RuntimeError, TimeoutError, OSError, ValueError, KeyError) as exc:
-        parser.exit(1, f"Export failed ({type(exc).__name__}); no credentials or student records printed.\n")
+        parser.exit(1, f"Export failed ({type(exc).__name__}: {str(exc)})\n")
 
 
 if __name__ == "__main__":
